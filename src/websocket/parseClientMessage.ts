@@ -12,12 +12,11 @@ const isString = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0;
 
 const isPosition = (value: unknown): value is Position =>
-  isObject(value) &&
-  Number.isInteger(value.row) &&
-  Number.isInteger(value.col);
+  isObject(value) && Number.isInteger(value.row) && Number.isInteger(value.col);
 
 const parseMode = (mode: unknown) => {
   if (!isObject(mode)) return null;
+  if (mode.type === "computer") return { type: "computer" as const };
   if (mode.type === "local" && isString(mode.guestName))
     return { type: "local" as const, guestName: mode.guestName.trim() };
   if (mode.type === "online" && mode.isPrivate === false)
@@ -76,7 +75,9 @@ export const parseClientMessage = (raw: string): ClientMessage | null => {
     case "listOpenGames":
       return { type: "listOpenGames" };
     case "move":
-      return isString(data.gameId) && isPosition(data.from) && isPosition(data.to)
+      return isString(data.gameId) &&
+        isPosition(data.from) &&
+        isPosition(data.to)
         ? {
             type: "move",
             gameId: data.gameId as GameId,

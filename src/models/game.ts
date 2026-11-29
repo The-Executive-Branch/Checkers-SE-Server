@@ -12,7 +12,7 @@ import CheckerBoard from "./checkerboard.ts";
 import type { CheckerRules } from "../rules/interface.ts";
 import { AmericanCheckersRules } from "../rules/americanCheckersRules.ts";
 
-export type GameMode = "online" | "local";
+export type GameMode = "online" | "local" | "computer";
 
 export type MoveRecord = {
   color: CheckerColor;
@@ -163,6 +163,38 @@ export default class Game {
     };
     this.history.push(record);
     return { ok: true, record };
+  }
+
+  chooseComputerMove(
+    random: () => number = Math.random,
+  ): { from: Position; to: Position } | null {
+    if (this.status.state !== "inProgress") return null;
+    const color = this.turn;
+    const moves = this.rules.getLegalMoves(
+      this.board,
+      color,
+      this.mustJumpFrom ?? undefined,
+    );
+    if (moves.length === 0) return null;
+
+    const safe = moves.filter((move) => {
+      // New piece objects, because moving a piece changes the object itself.
+      const copy = new CheckerBoard(this.board.getSize(), { empty: true });
+      this.board
+        .getActiveCheckerPieces()
+        .forEach((p) => copy.placeCheckerPiece({ ...p }));
+      copy.moveCheckerPiece(move.from, move.to);
+      move.captured.forEach((p) => copy.removeCheckerPiece(p));
+      if (move.crowns) copy.crownCheckerPiece(move.to);
+
+      return !this.rules
+        .getLegalMoves(copy, opponentOf(color))
+        .some((m) => m.captured.length > 0);
+    });
+
+    const options = safe.length > 0 ? safe : moves;
+    const move = options[Math.floor(random() * options.length)];
+    return { from: move.from, to: move.to };
   }
 
   // Builds the snapshot for one viewer. In a local game, one connection
