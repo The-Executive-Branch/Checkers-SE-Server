@@ -23,6 +23,7 @@ export type Client = {
 export type Account = { userId: string; username: string };
 export type FindAccount = (sessionId: string) => Promise<Account | null>;
 export type SaveRecord = (record: GameRecord) => Promise<void>;
+export const COMPUTER: Player = { kind: "guest", name: "Computer" };
 
 export const CLOSE_CODES = {
   UNAUTHORIZED: 4401,
@@ -121,6 +122,16 @@ export default class GameServer {
     const red: Player = { kind: "user", username: account.username };
     const id = this.createGameId();
 
+    if (mode.type === "computer") {
+      const game = new Game({ id, mode: "computer", red, black: COMPUTER });
+      this.openLobby(game, client, {
+        isPublic: false,
+        invitedUsername: null,
+      });
+      client.send(game.toGameState("red"));
+      return;
+    }
+
     if (mode.type === "local") {
       const game = new Game({
         id,
@@ -136,13 +147,24 @@ export default class GameServer {
     if (mode.isPrivate) {
       const opponent = mode.opponentUsername;
       if (opponent === account.username)
-        return this.sendError(client, "createGame", "You can't invite yourself.");
+        return this.sendError(
+          client,
+          "createGame",
+          "You can't invite yourself.",
+        );
       const opponentClient = this.online.get(opponent);
       if (!opponentClient)
-        return this.sendError(client, "createGame", `${opponent} isn't online.`);
+        return this.sendError(
+          client,
+          "createGame",
+          `${opponent} isn't online.`,
+        );
 
       const game = new Game({ id, mode: "online", red });
-      this.openLobby(game, client, { isPublic: false, invitedUsername: opponent });
+      this.openLobby(game, client, {
+        isPublic: false,
+        invitedUsername: opponent,
+      });
       client.send(game.toGameState("red"));
       opponentClient.send({
         type: "gameInvite",
@@ -159,7 +181,8 @@ export default class GameServer {
 
   private join(client: Client, account: Account, gameId: GameId) {
     const lobby = this.lobbies.get(gameId);
-    if (!lobby) return this.sendError(client, "join", "That game doesn't exist.", gameId);
+    if (!lobby)
+      return this.sendError(client, "join", "That game doesn't exist.", gameId);
 
     const { game } = lobby;
     const seat = this.seatOf(game, account.username);
@@ -176,7 +199,12 @@ export default class GameServer {
       game.getPlayers().black === null &&
       (lobby.isPublic || lobby.invitedUsername === account.username);
     if (!isOpenSeat)
-      return this.sendError(client, "join", "You can't join that game.", gameId);
+      return this.sendError(
+        client,
+        "join",
+        "You can't join that game.",
+        gameId,
+      );
 
     game.seatBlack({ kind: "user", username: account.username });
     lobby.invitedUsername = null;
@@ -187,19 +215,27 @@ export default class GameServer {
   private declineInvite(client: Client, account: Account, gameId: GameId) {
     const lobby = this.lobbies.get(gameId);
     if (!lobby || lobby.invitedUsername !== account.username)
-      return this.sendError(client, "declineInvite", "There's no invite for that game.", gameId);
+      return this.sendError(
+        client,
+        "declineInvite",
+        "There's no invite for that game.",
+        gameId,
+      );
 
     this.lobbies.delete(gameId);
     lobby.watchers.forEach((watcher) =>
-      watcher.send({ type: "inviteDeclined", gameId, byUsername: account.username }),
+      watcher.send({
+        type: "inviteDeclined",
+        gameId,
+        byUsername: account.username,
+      }),
     );
   }
 
   private listOpenGames(client: Client) {
     const games = [...this.lobbies.values()]
       .filter(
-        ({ game, isPublic }) =>
-          isPublic && game.getPlayers().black === null,
+        ({ game, isPublic }) => isPublic && game.getPlayers().black === null,
       )
       .map(({ game }) => {
         const red = game.getPlayers().red;
@@ -222,7 +258,13 @@ export default class GameServer {
     const lobby = this.lobbies.get(gameId);
     const seat = lobby ? this.seatOf(lobby.game, account.username) : null;
     if (!lobby || !seat) {
-      client.send({ type: "moveRejected", gameId, from, to, reason: "You aren't playing in that game." });
+      client.send({
+        type: "moveRejected",
+        gameId,
+        from,
+        to,
+        reason: "You aren't playing in that game.",
+      });
       return;
     }
 
@@ -232,12 +274,33 @@ export default class GameServer {
     const outcome = game.applyMove(color, from, to);
 
     if (!outcome.ok) {
-      client.send({ type: "moveRejected", gameId, from, to, reason: outcome.reason });
+      client.send({
+        type: "moveRejected",
+        gameId,
+        from,
+        to,
+        reason: outcome.reason,
+      });
       return;
     }
 
     const result = game.toMoveResult(outcome.record);
     lobby.watchers.forEach((watcher) => watcher.send(result));
+
+    // In a computer game, the server plays black's whole turn right away,
+    // including every hop of a multi-jump, before the player moves again.
+    while (
+      game.mode === "computer" &&
+      game.getStatus().state === "inProgress" &&
+      game.getTurn() === "black"
+    ) {
+      const moves = game.chooseComputerMove();
+      if (!moves) break;
+      const reply = game.applyMove("black", moves.from, moves.to);
+      if (!reply.ok) break;
+      const computerResult = game.toMoveResult(reply.record);
+      lobby.watchers.forEach((watcher) => watcher.send(computerResult));
+    }
 
     if (game.getStatus().state === "finished") this.finishGame(lobby);
   }
@@ -259,7 +322,10 @@ export default class GameServer {
   private openLobby(
     game: Game,
     creator: Client,
-    { isPublic, invitedUsername }: { isPublic: boolean; invitedUsername: string | null },
+    {
+      isPublic,
+      invitedUsername,
+    }: { isPublic: boolean; invitedUsername: string | null },
   ) {
     this.lobbies.set(game.id, {
       game,
@@ -295,7 +361,11 @@ export default class GameServer {
     }
     // Only a known request type can be named in an error. Anything else is ignored.
     if (isClientMessageType(type))
-      this.sendError(client, type, "That request is missing or has invalid fields.");
+      this.sendError(
+        client,
+        type,
+        "That request is missing or has invalid fields.",
+      );
   }
 
   private sendError(
